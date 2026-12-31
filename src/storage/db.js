@@ -5,6 +5,8 @@ const STORE = 'kv';
 const STATE_KEY = 'state';
 const SNAPSHOT_PREFIX = 'snap:';
 const MAX_SNAPSHOTS = 7;
+const BEFORE = ' antes '; // marca as cópias feitas antes de uma restauração
+const MAX_BEFORE = 3;
 
 let dbPromise = null;
 
@@ -14,18 +16,31 @@ function openDb() {
     if (!('indexedDB' in globalThis)) return reject(new Error('IndexedDB indisponível'));
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      // o iOS pode encerrar a conexão com o app em segundo plano: a próxima operação reabre
+      req.result.onclose = () => { dbPromise = null; };
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error);
   });
   return dbPromise;
 }
 
-function tx(mode, fn) {
+async function tx(mode, fn) {
+  try { return await runTx(mode, fn); } catch {
+    const old = dbPromise;
+    dbPromise = null;
+    old?.then((db) => db.close(), () => {});
+    return runTx(mode, fn);
+  }
+}
+
+function runTx(mode, fn) {
   return openDb().then((db) => new Promise((resolve, reject) => {
     const t = db.transaction(STORE, mode);
     const store = t.objectStore(STORE);
     const result = fn(store);
-    t.oncomplete = () => resolve(result?.result ?? result);
+    t.oncomplete = () => resolve(result?.result);
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error);
   }));
@@ -42,17 +57,28 @@ const ls = {
   },
 };
 
+// Gravações que o IndexedDB recusou ficam em `fb:` até a próxima gravação dar certo. Enquanto
+// existirem são mais novas que o banco, por isso a leitura as prefere (senão se perderiam ao reabrir).
+const FB = 'fb:';
+
 export async function get(key) {
+  const newer = ls.get(FB + key);
+  if (newer !== undefined) return newer;
   try { return await tx('readonly', (s) => s.get(key)); } catch { return ls.get(key); }
 }
 export async function set(key, value) {
-  try { await tx('readwrite', (s) => s.put(value, key)); } catch { ls.set(key, value); }
+  try { await tx('readwrite', (s) => s.put(value, key)); ls.del(FB + key); } catch { ls.set(FB + key, value); }
 }
 export async function del(key) {
+  ls.del(FB + key);
   try { await tx('readwrite', (s) => s.delete(key)); } catch { ls.del(key); }
 }
 export async function keys() {
-  try { return await tx('readonly', (s) => s.getAllKeys()); } catch { return ls.keys(); }
+  const local = ls.keys();
+  const newer = local.filter((k) => k.startsWith(FB)).map((k) => k.slice(FB.length));
+  let base;
+  try { base = await tx('readonly', (s) => s.getAllKeys()); } catch { base = local.filter((k) => !k.startsWith(FB)); }
+  return [...new Set([...base, ...newer])];
 }
 
 export const loadState = () => get(STATE_KEY);
@@ -76,16 +102,35 @@ export async function flush() {
 
 /** Mantém uma cópia por dia dos últimos 7 dias para recuperação. */
 async function snapshot(state) {
-  const d = new Date();
-  const key = `${SNAPSHOT_PREFIX}${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  await set(key, state);
-  const snaps = (await keys()).filter((k) => String(k).startsWith(SNAPSHOT_PREFIX)).sort();
-  for (const old of snaps.slice(0, Math.max(0, snaps.length - MAX_SNAPSHOTS))) await del(old);
+  await set(todaySnapshotKey(), state);
+  await pruneSnapshots();
 }
 
+const two = (n) => String(n).padStart(2, '0');
+const todaySnapshotKey = (d = new Date()) => `${SNAPSHOT_PREFIX}${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+
+async function pruneSnapshots() {
+  const snaps = (await keys()).filter((k) => String(k).startsWith(SNAPSHOT_PREFIX)).sort();
+  const before = snaps.filter((k) => k.includes(BEFORE));
+  const daily = snaps.filter((k) => !k.includes(BEFORE));
+  for (const old of [...daily.slice(0, -MAX_SNAPSHOTS), ...before.slice(0, -MAX_BEFORE)]) await del(old);
+}
+
+/** Guarda os dados atuais antes de uma restauração: a cópia do dia é regravada logo depois com os dados restaurados. */
+export async function snapshotBeforeRestore(state) {
+  if (!state) return;
+  const d = new Date();
+  await set(`${todaySnapshotKey(d)}${BEFORE}${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`, state);
+  await pruneSnapshots();
+}
+
+/** Cópias disponíveis, da mais nova para a mais antiga. `before` = horário, se foi feita antes de uma restauração. */
 export async function listSnapshots() {
   return (await keys()).filter((k) => String(k).startsWith(SNAPSHOT_PREFIX)).sort().reverse()
-    .map((k) => ({ key: k, date: String(k).slice(SNAPSHOT_PREFIX.length) }));
+    .map((k) => {
+      const [date, before = null] = String(k).slice(SNAPSHOT_PREFIX.length).split(BEFORE);
+      return { key: k, date, before };
+    });
 }
 
 export async function wipeAll() {

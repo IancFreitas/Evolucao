@@ -7,7 +7,7 @@ import { addDays, formatDay, weekdayName } from '../../core/dates.js';
 import { NOTIFICATION_TYPES, permission, registerPeriodicSync, requestPermission, systemNotify } from '../../services/notifications.js';
 import { csvToItems, icsToItems, jsonToItems, missionsToIcs } from '../../services/integrations.js';
 import { buildBackup, download, isEncrypted, logToCsv, parseBackup } from '../../storage/backup.js';
-import { get as dbGet, listSnapshots, wipeAll } from '../../storage/db.js';
+import { get as dbGet, listSnapshots, snapshotBeforeRestore, wipeAll } from '../../storage/db.js';
 import { migrate } from '../../storage/migrations.js';
 import { BACKUP_FOLDER, backupStatusText, saveBackupToCloud } from '../cloud.js';
 import { healthForms, healthSummaryLine, importHealthFile, pasteHealth } from '../health.js';
@@ -234,7 +234,7 @@ async function mounted() {
   if (box) {
     const snaps = await listSnapshots();
     box.innerHTML = snaps.length
-      ? snaps.map((s) => `<div class="row between" style="font-size:14px"><span>${formatDay(s.date, { withWeekday: true })}</span><button class="btn sm ghost" data-action="snap-restore" data-key="${esc(s.key)}">Restaurar</button></div>`).join('')
+      ? snaps.map((s) => `<div class="row between" style="font-size:14px"><span>${formatDay(s.date, { withWeekday: true })}${s.before ? ` · antes de restaurar (${esc(s.before.slice(0, 5))})` : ''}</span><button class="btn sm ghost" data-action="snap-restore" data-key="${esc(s.key)}">Restaurar</button></div>`).join('')
       : '<span class="muted">Nenhum ponto ainda.</span>';
   }
   const p = document.getElementById('persist');
@@ -325,7 +325,8 @@ const actions = {
       const pw = isEncrypted(text) ? await promptDialog('Backup protegido', 'Senha do backup', { type: 'password' }) : '';
       if (pw === null) return;
       const data = await parseBackup(text, pw);
-      if (await confirmDialog(`Restaurar backup de <b>${esc(data.profile.name)}</b> com ${data.log.length} registros? Os dados atuais serão substituídos (um ponto de restauração de hoje continua disponível).`, { ok: 'Restaurar', danger: true })) {
+      if (await confirmDialog(`Restaurar backup de <b>${esc(data.profile.name)}</b> com ${data.log.length} registros? Os dados atuais serão substituídos (eles ficam em Pontos de restauração, como “antes de restaurar”).`, { ok: 'Restaurar', danger: true })) {
+        await snapshotBeforeRestore(store.state);
         store.set(data);
         toast('Backup restaurado.', 'gold');
       }
@@ -335,7 +336,7 @@ const actions = {
   'snap-restore': async (el) => {
     if (!(await confirmDialog('Restaurar este ponto? Os dados atuais serão substituídos.', { ok: 'Restaurar', danger: true }))) return;
     const data = await dbGet(el.dataset.key);
-    if (data) { store.set(migrate(data)); toast('Ponto de restauração aplicado.', 'gold'); }
+    if (data) { await snapshotBeforeRestore(store.state); store.set(migrate(data)); toast('Ponto de restauração aplicado.', 'gold'); }
   },
   wipe: async () => {
     if (!(await confirmDialog('Apagar <b>todos</b> os dados deste dispositivo? Esta ação não pode ser desfeita.', { ok: 'Apagar tudo', danger: true }))) return;

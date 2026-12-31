@@ -105,6 +105,62 @@ test('retomada após pausa gera bônus e conquista Fênix', () => {
   assert.ok(s.achievements.fenix);
 });
 
+test('desfazer o único registro do dia remove também o bônus de retomada', () => {
+  const s = fresh();
+  s.settings.rules.backdateDays = 10;
+  const today = E.todayKey(s);
+  E.logActivity(s, 'leitura', { date: addDays(today, -8) });
+  const comeback = () => s.log.filter((e) => e.kind === 'comeback').length;
+  const xp = E.derive(s).totalXp;
+  const e = E.logActivity(s, 'leitura');
+  assert.equal(comeback(), 1);
+  E.removeEntry(s, e.id);
+  assert.equal(comeback(), 0);
+  assert.equal(E.derive(s).totalXp, xp);
+  // missão: com outro esforço no dia o bônus fica; sem nenhum, sai
+  const m = daily(s, { essential: false });
+  E.completeMission(s, m.id);
+  const outra = E.logActivity(s, 'leitura');
+  E.undoMission(s, m.id);
+  assert.equal(comeback(), 1);
+  E.removeEntry(s, outra.id);
+  assert.equal(comeback(), 0);
+  // etapa de chefe
+  const boss = E.saveMission(s, { type: 'boss', title: 'Chefe', stages: [{ title: 'a' }, { title: 'b' }] });
+  E.toggleBossStage(s, boss.id, boss.stages[0].id);
+  assert.equal(comeback(), 1);
+  E.toggleBossStage(s, boss.id, boss.stages[0].id);
+  assert.equal(comeback(), 0);
+  // etapa concluída removida na edição do chefe
+  E.toggleBossStage(s, boss.id, boss.stages[0].id);
+  assert.equal(comeback(), 1);
+  E.saveMission(s, { id: boss.id, stages: [boss.stages[1]] });
+  assert.equal(comeback(), 0);
+  // principal: baixar o progresso; com marco restante (esforço) o bônus fica, sem nenhum sai
+  const main = E.saveMission(s, { type: 'main', title: 'Livro', progress: { current: 0, target: 100, unit: 'p' } });
+  const leitura = E.logActivity(s, 'leitura');
+  E.setMainProgress(s, main.id, 60);
+  E.removeEntry(s, leitura.id);
+  assert.equal(comeback(), 1);
+  E.setMainProgress(s, main.id, 30);
+  assert.equal(comeback(), 1);
+  E.setMainProgress(s, main.id, 0);
+  assert.equal(comeback(), 0);
+});
+
+test('tirar a estrela da única essencial pendente concede o bônus; editar nunca o retira', () => {
+  const s = fresh();
+  const a = daily(s);
+  const b = daily(s, { title: 'Ler', activity: 'leitura' });
+  const bonus = () => s.log.filter((e) => e.kind === 'bonus').length;
+  E.completeMission(s, a.id);
+  assert.equal(bonus(), 0);
+  E.saveMission(s, { id: b.id, essential: false });
+  assert.equal(bonus(), 1);
+  E.saveMission(s, { id: b.id, essential: true });
+  assert.equal(bonus(), 1);
+});
+
 test('conquistas são permanentes e geram moedas uma única vez', () => {
   const s = fresh();
   E.act(s, (st) => E.logActivity(st, 'leitura'));
@@ -258,6 +314,10 @@ test('importadores reconhecem CSV, ICS e JSON', () => {
   const r = icsToItems(ics, DEFAULT_ACTIVITIES, '2026-10-18');
   assert.equal(r.pending[0].activity, 'treino');
   assert.equal(r.future[0].activity, 'estudo');
+  // o alarme do evento tem título e descrição próprios, que não podem substituir os do evento
+  const alarme = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x3\r\nDTSTART:20261017T070000\r\nSUMMARY:Academia\r\nBEGIN:VALARM\r\nUID:alarme\r\nSUMMARY:Notificação\r\nDESCRIPTION:Lembrete\r\nEND:VALARM\r\nDESCRIPTION:Treino A\r\nEND:VEVENT\r\nEND:VCALENDAR';
+  const [ev] = icsToItems(alarme, DEFAULT_ACTIVITIES, '2026-10-18').pending;
+  assert.deepEqual([ev.title, ev.detail, ev.externalId], ['Academia', 'Treino A', 'x3@2026-10-17']);
   const j = jsonToItems(readFileSync('docs/exemplos/central.json', 'utf8'), DEFAULT_ACTIVITIES);
   assert.equal(j.length, 2);
 });

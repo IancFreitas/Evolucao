@@ -72,8 +72,10 @@ export function floatXp(amount, x, y) {
 /* ---------- Modal ---------- */
 let modalEl = null;
 let lastFocus = null;
-export function openModal(title, body, { wide = false } = {}) {
+let onModalClose = null;
+export function openModal(title, body, { wide = false, onClose = null } = {}) {
   closeModal();
+  onModalClose = onClose;
   lastFocus = document.activeElement;
   modalEl = document.createElement('div');
   modalEl.className = 'modal-wrap';
@@ -91,19 +93,22 @@ export function closeModal() {
   modalEl.remove();
   modalEl = null;
   lastFocus?.focus?.();
+  const cb = onModalClose;
+  onModalClose = null;
+  cb?.();
 }
 export const modalOpen = () => !!modalEl;
 
 export function confirmDialog(message, { ok = 'Confirmar', danger = false } = {}) {
   return new Promise((resolve) => {
     const el = openModal('Confirmação', `<p>${message}</p><div class="modal-actions">
-      <button class="btn ghost" data-c="0">Cancelar</button><button class="btn ${danger ? 'danger' : 'primary'}" data-c="1">${esc(ok)}</button></div>`);
+      <button class="btn ghost" data-c="0">Cancelar</button><button class="btn ${danger ? 'danger' : 'primary'}" data-c="1">${esc(ok)}</button></div>`, { onClose: () => resolve(false) }); // Esc ou toque fora = cancelar
     el.addEventListener('click', (e) => {
       const b = e.target.closest('[data-c], [data-action=modal-close]');
       if (!b) return;
       e.stopPropagation();
-      closeModal();
       resolve(b.dataset.c === '1');
+      closeModal();
     });
   });
 }
@@ -111,16 +116,16 @@ export function confirmDialog(message, { ok = 'Confirmar', danger = false } = {}
 export function promptDialog(title, label, { type = 'text', ok = 'OK', value = '' } = {}) {
   return new Promise((resolve) => {
     const el = openModal(title, `<form data-p><label class="field">${esc(label)}<input name="v" type="${type}" value="${esc(value)}" autocomplete="off"></label>
-      <div class="modal-actions"><button type="button" class="btn ghost" data-c="0">Cancelar</button><button class="btn primary">${esc(ok)}</button></div></form>`);
+      <div class="modal-actions"><button type="button" class="btn ghost" data-c="0">Cancelar</button><button class="btn primary">${esc(ok)}</button></div></form>`, { onClose: () => resolve(null) });
     el.querySelector('form').addEventListener('submit', (e) => {
       e.preventDefault();
       e.stopPropagation();
       const v = new FormData(e.target).get('v');
-      closeModal();
       resolve(v);
+      closeModal();
     });
     el.addEventListener('click', (e) => {
-      if (e.target.closest('[data-c="0"], [data-action=modal-close]')) { e.stopPropagation(); closeModal(); resolve(null); }
+      if (e.target.closest('[data-c="0"], [data-action=modal-close]')) { e.stopPropagation(); closeModal(); }
     });
   });
 }
