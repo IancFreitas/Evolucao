@@ -222,6 +222,7 @@ export function undoMission(state, id, { date } = {}, today = todayKey(state)) {
     reconcileMain(state, m, today);
   }
   if (m.type === 'daily') reconcileDailyBonus(state, date);
+  reconcileComeback(state, removed.date);
   return removed;
 }
 
@@ -237,11 +238,15 @@ export function saveMission(state, input, today = todayKey(state)) {
       });
       // etapas removidas devolvem o XP parcial
       for (const old of existing.stages || []) {
-        if (!merged.stages.some((s) => s.id === old.id)) revokeKey(state, `boss:${existing.id}:${old.id}`);
+        if (merged.stages.some((s) => s.id === old.id)) continue;
+        const removed = revokeKey(state, `boss:${existing.id}:${old.id}`);
+        if (removed) reconcileComeback(state, removed.date);
       }
     }
     Object.assign(existing, merged);
     if (existing.type === 'main') reconcileMain(state, existing, today);
+    // ex.: a única essencial pendente deixou de ser essencial. Editar nunca tira bônus já ganho.
+    if (existing.type === 'daily') reconcileDailyBonus(state, today, { revoke: false });
     return existing;
   }
   const m = normalizeMission(input, today);
@@ -301,13 +306,14 @@ export function setMainProgress(state, id, value, today = todayKey(state)) {
     if (!hasKey(state, doneKey)) return completeMission(state, id, {}, today);
     return null;
   }
-  if (hasKey(state, doneKey)) {
-    revokeKey(state, doneKey);
+  const removed = revokeKey(state, doneKey);
+  if (removed) {
     m.status = 'active';
     delete m.completedAt;
   }
   m.progress.current = v;
   reconcileMain(state, m, today);
+  if (removed) reconcileComeback(state, removed.date); // depois dos marcos, que também são esforço
   return m;
 }
 
@@ -325,7 +331,10 @@ function reconcileMain(state, m, today) {
         activity: m.activity, date: today, xp, coins: coinsFor(xp, state.settings.rules, perksOf(state)),
         attrs: attrsFor(act?.attrs || { DISC: 1 }, xp, act?.xp || 40), ts: clock.now(),
       });
-    } else if (pct < ms) revokeKey(state, key);
+    } else if (pct < ms) {
+      const removed = revokeKey(state, key);
+      if (removed) reconcileComeback(state, removed.date);
+    }
   }
 }
 
@@ -345,13 +354,14 @@ export function toggleBossStage(state, id, stageId, today = todayKey(state)) {
     });
     checkComeback(state, today, today);
   } else {
-    revokeKey(state, key);
+    const removed = revokeKey(state, key);
     const doneKey = completionKey(m, today);
     if (hasKey(state, doneKey)) {
       revokeKey(state, doneKey);
       m.status = 'active';
       delete m.completedAt;
     }
+    if (removed) reconcileComeback(state, removed.date);
   }
   return stage;
 }
@@ -447,6 +457,7 @@ export function removeEntry(state, entryId, today = todayKey(state)) {
     if (m) return undoMission(state, m.id, { date: e.date }, today);
   }
   revokeId(state, entryId);
+  reconcileComeback(state, e.date);
   return e;
 }
 
@@ -466,6 +477,12 @@ export function reconcileDailyBonus(state, date, { revoke = true } = {}) {
       coins: coinsFor(xp, rules, perksOf(state)), attrs: { DISC: 2 }, source: 'system', ts: clock.now(),
     });
   } else if (!allDone && revoke) revokeKey(state, key);
+}
+
+/** O bônus de retomada só existe enquanto houver esforço no dia (desfazer o registro também o remove). */
+function reconcileComeback(state, date) {
+  const effort = state.log.some((e) => e.date === date && EFFORT_KINDS.includes(e.kind) && e.xp > 0);
+  if (!effort) revokeKey(state, `comeback:${date}`);
 }
 
 function checkComeback(state, date, today) {

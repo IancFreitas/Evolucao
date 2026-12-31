@@ -53,8 +53,12 @@ const icsUnescape = (s) => s.replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1');
 export function parseIcs(text) {
   const events = [];
   let cur = null;
+  let nested = 0; // blocos dentro do evento (ex.: VALARM) têm SUMMARY/DESCRIPTION próprios, que não são do evento
   for (const line of unfold(text).split('\n')) {
-    if (line.startsWith('BEGIN:VEVENT')) cur = {};
+    if (line.startsWith('BEGIN:VEVENT')) { cur = {}; nested = 0; }
+    else if (cur && line.startsWith('BEGIN:')) nested++;
+    else if (cur && nested && line.startsWith('END:')) nested--;
+    else if (nested) continue;
     else if (line.startsWith('END:VEVENT')) {
       if (cur?.date) events.push(cur);
       cur = null;
